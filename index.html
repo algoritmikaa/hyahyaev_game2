@@ -1,0 +1,1141 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Стрелялка с людьми и боссом · Оружие · Способности · Лабиринт</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            background: #111;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+            font-family: Arial, sans-serif;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        canvas {
+            border: 2px solid #444;
+            border-radius: 4px;
+            cursor: crosshair;
+            display: block;
+            box-shadow: 0 0 30px rgba(0, 0, 0, 0.8);
+        }
+    </style>
+</head>
+<body>
+    <canvas id="gameCanvas" width="800" height="600"></canvas>
+
+    <script>
+        // ==================== КОНСТАНТЫ ====================
+        const CANVAS_WIDTH = 800;
+        const CANVAS_HEIGHT = 600;
+        const PLAYER_SPEED = 3;
+        const PLAYER_HP = 100;
+        const PLAYER_SCALE = 1;
+        const PLAYER_COLOR = '#00cc44';
+        const BULLET_SPEED = 7;
+        const BULLET_RADIUS = 3;
+        const BULLET_LIFETIME = 2000;
+        const BULLET_COLOR = '#ffffff';
+        const SHOOT_COOLDOWN = 300;
+        const ENEMY_SPEED = 1.5;
+        const ENEMY_HP = 100;
+        const ENEMY_SCALE = 0.9;
+        const ENEMY_COLOR = '#cc0000';
+        const ENEMY_RADIUS = 15;
+        const CONTACT_DAMAGE = 10;
+        const CONTACT_DAMAGE_COOLDOWN = 500;
+        const DAMAGE_MIN = 1;
+        const DAMAGE_MAX = 30;
+        const BOSS_HP = 1000;
+        const BOSS_SCALE = 2.5;
+        const BOSS_COLOR = '#990000';
+        const BOSS_SPEED = 1;
+        const BOSS_CONTACT_DAMAGE = 20;
+        const BOSS_SHOOT_INTERVAL = 2000;
+        const BOSS_BULLET_SPEED = 2;
+        const BOSS_BULLET_RADIUS = 5;
+        const BOSS_BULLET_LIFETIME = 4000;
+        const BOSS_BULLET_DAMAGE = 15;
+        const BOSS_BULLET_COLOR = '#ff4444';
+        const BOSS_RADIUS = 30;
+        const SPAWN_MIN_DISTANCE = 150;
+        const LEVEL_TRANSITION_DELAY = 2000;
+        const POINTS_PER_KILL = 10;
+        const TOTAL_LEVELS = 10;
+
+        // Лабиринт: максимальное количество стен на уровне
+        const MAX_WALLS = 8;
+        const WALL_COLOR = '#5a3e2b';
+        const WALL_BORDER = '#3a2515';
+
+        // Способности
+        const POWERUP_TYPES = ['heal', 'rapidFire', 'shield', 'doubleDamage'];
+        const POWERUP_RADIUS = 12;
+        const POWERUP_LIFETIME = 15000; // 15 секунд
+        const POWERUP_SPAWN_COOLDOWN = 10000; // раз в 10 секунд
+        const MAX_POWERUPS = 2;
+
+        // ==================== ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ====================
+        function distance(x1, y1, x2, y2) {
+            return Math.sqrt((x2 - x1) ** 2 + (y2 - y1) ** 2);
+        }
+
+        function normalize(x, y) {
+            const len = Math.sqrt(x * x + y * y);
+            if (len === 0) return { x: 0, y: 0 };
+            return { x: x / len, y: y / len };
+        }
+
+        // Проверка коллизии прямоугольника (AABB) и круга
+        function rectCircleCollision(rx, ry, rw, rh, cx, cy, radius) {
+            let closestX = Math.max(rx, Math.min(cx, rx + rw));
+            let closestY = Math.max(ry, Math.min(cy, ry + rh));
+            let dx = cx - closestX;
+            let dy = cy - closestY;
+            return (dx * dx + dy * dy) < radius * radius;
+        }
+
+        // Отрисовка человека с оружием
+        function drawHuman(ctx, x, y, scale, color, facingRight = true, hasGun = true) {
+            ctx.save();
+            ctx.translate(x, y);
+            ctx.scale(scale, scale);
+
+            // Тело
+            ctx.fillStyle = color;
+            ctx.fillRect(-4, 4, 8, 12);
+
+            // Голова
+            ctx.beginPath();
+            ctx.arc(0, 0, 5, 0, Math.PI * 2);
+            ctx.fillStyle = color;
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(0,0,0,0.3)';
+            ctx.lineWidth = 0.5;
+            ctx.stroke();
+
+            // Глаза
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            ctx.arc(-1.5, -1, 1.2, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(1.5, -1, 1.2, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#000000';
+            ctx.beginPath();
+            ctx.arc(-1.5, -1, 0.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(1.5, -1, 0.5, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Руки (без оружия рисуем позже)
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 2.5;
+            ctx.lineCap = 'round';
+
+            // Направление тела определяет, какая рука ближе (правая, если facingRight)
+            const frontHandX = facingRight ? 4 : -4;
+            const backHandX = facingRight ? -4 : 4;
+
+            // Задняя рука (просто линия вниз-в сторону)
+            ctx.beginPath();
+            ctx.moveTo(backHandX, 6);
+            ctx.lineTo(backHandX + (facingRight ? -5 : 5), 12);
+            ctx.stroke();
+
+            // Передняя рука с оружием
+            if (hasGun) {
+                // Рука до пистолета
+                ctx.beginPath();
+                ctx.moveTo(frontHandX, 6);
+                ctx.lineTo(frontHandX + (facingRight ? 3 : -3), 9);
+                ctx.stroke();
+                // Пистолет
+                ctx.fillStyle = '#555';
+                ctx.strokeStyle = '#222';
+                ctx.lineWidth = 1.5;
+                const gunX = frontHandX + (facingRight ? 4 : -4);
+                const gunY = 8;
+                ctx.fillRect(gunX - 1.5, gunY - 2, 8, 4);
+                ctx.strokeRect(gunX - 1.5, gunY - 2, 8, 4);
+                // Ствол
+                ctx.fillStyle = '#333';
+                ctx.fillRect(gunX + 6, gunY - 1, 5, 2);
+            } else {
+                // Обычная рука вниз
+                ctx.beginPath();
+                ctx.moveTo(frontHandX, 6);
+                ctx.lineTo(frontHandX + (facingRight ? 4 : -4), 12);
+                ctx.stroke();
+            }
+
+            // Ноги
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.moveTo(-2, 16);
+            ctx.lineTo(-3, 22);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(2, 16);
+            ctx.lineTo(3, 22);
+            ctx.stroke();
+
+            // Ступни
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(-3, 22);
+            ctx.lineTo(-6, 23);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(3, 22);
+            ctx.lineTo(6, 23);
+            ctx.stroke();
+
+            ctx.restore();
+        }
+
+        function drawBossHuman(ctx, x, y, scale, color) {
+            ctx.save();
+            ctx.translate(x, y);
+            ctx.scale(scale, scale);
+
+            // Тело шире
+            ctx.fillStyle = color;
+            ctx.fillRect(-6, 4, 12, 14);
+
+            // Голова
+            ctx.beginPath();
+            ctx.arc(0, 0, 7, 0, Math.PI * 2);
+            ctx.fillStyle = color;
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(0,0,0,0.4)';
+            ctx.lineWidth = 0.8;
+            ctx.stroke();
+
+            // Корона/рога
+            ctx.fillStyle = '#ffaa00';
+            ctx.beginPath();
+            ctx.moveTo(-5, -7);
+            ctx.lineTo(-3, -13);
+            ctx.lineTo(0, -9);
+            ctx.lineTo(3, -13);
+            ctx.lineTo(5, -7);
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(0,0,0,0.5)';
+            ctx.lineWidth = 0.8;
+            ctx.stroke();
+
+            // Злые глаза
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            ctx.arc(-2.5, -1.5, 1.8, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(2.5, -1.5, 1.8, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#ff0000';
+            ctx.beginPath();
+            ctx.arc(-2.5, -1.5, 1, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(2.5, -1.5, 1, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Руки с оружием (крупнее)
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 4;
+            ctx.lineCap = 'round';
+            const gunSide = 6; // правая рука
+            ctx.beginPath();
+            ctx.moveTo(-6, 7);
+            ctx.lineTo(-12, 12);
+            ctx.stroke();
+            // Правая рука держит пистолет
+            ctx.beginPath();
+            ctx.moveTo(gunSide, 7);
+            ctx.lineTo(gunSide + 3, 9);
+            ctx.stroke();
+            ctx.fillStyle = '#555';
+            ctx.strokeStyle = '#222';
+            ctx.lineWidth = 2;
+            ctx.fillRect(gunSide + 3, 7, 10, 5);
+            ctx.strokeRect(gunSide + 3, 7, 10, 5);
+            ctx.fillStyle = '#333';
+            ctx.fillRect(gunSide + 13, 8, 7, 3);
+
+            // Когти на левой руке
+            ctx.strokeStyle = '#ffaa00';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(-12, 12);
+            ctx.lineTo(-15, 10);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(-12, 12);
+            ctx.lineTo(-14, 14);
+            ctx.stroke();
+
+            // Ноги
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.moveTo(-3, 18);
+            ctx.lineTo(-5, 27);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(3, 18);
+            ctx.lineTo(5, 27);
+            ctx.stroke();
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(-5, 27);
+            ctx.lineTo(-9, 28);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(5, 27);
+            ctx.lineTo(9, 28);
+            ctx.stroke();
+
+            ctx.restore();
+        }
+
+        // ==================== КЛАССЫ ====================
+        class Bullet {
+            constructor(x, y, targetX, targetY, speed, radius, color, damage, lifetime) {
+                this.x = x;
+                this.y = y;
+                this.radius = radius;
+                this.color = color;
+                this.damage = damage;
+                this.lifetime = lifetime;
+                this.createdAt = performance.now();
+                const dir = normalize(targetX - x, targetY - y);
+                this.vx = dir.x * speed;
+                this.vy = dir.y * speed;
+                this.alive = true;
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                if (performance.now() - this.createdAt > this.lifetime) {
+                    this.alive = false;
+                }
+                if (this.x < -20 || this.x > CANVAS_WIDTH + 20 || this.y < -20 || this.y > CANVAS_HEIGHT + 20) {
+                    this.alive = false;
+                }
+            }
+
+            draw(ctx) {
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = 'rgba(255,255,255,0.3)';
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius + 2, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+
+        class Player {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.hp = PLAYER_HP;
+                this.maxHp = PLAYER_HP;
+                this.speed = PLAYER_SPEED;
+                this.lastShotTime = 0;
+                this.lastDamageTime = 0;
+                this.facingRight = true;
+                this.baseShootCooldown = SHOOT_COOLDOWN;
+                this.shootCooldown = SHOOT_COOLDOWN;
+                this.damageMultiplier = 1.0;
+                this.shieldActive = false;
+                // Баффы с таймерами
+                this.activeBuffs = []; // {type, endTime}
+            }
+
+            applyPowerUp(type) {
+                const now = performance.now();
+                // Удаляем старый бафф такого же типа, если есть
+                this.activeBuffs = this.activeBuffs.filter(b => b.type !== type);
+                let duration = 0;
+                switch (type) {
+                    case 'heal':
+                        this.hp = Math.min(this.maxHp, this.hp + 30);
+                        return; // мгновенный, не добавляем в список
+                    case 'rapidFire':
+                        this.shootCooldown = 100;
+                        duration = 8000;
+                        break;
+                    case 'shield':
+                        this.shieldActive = true;
+                        duration = 5000;
+                        break;
+                    case 'doubleDamage':
+                        this.damageMultiplier = 2.0;
+                        duration = 8000;
+                        break;
+                }
+                this.activeBuffs.push({ type, endTime: now + duration });
+            }
+
+            updateBuffs() {
+                const now = performance.now();
+                this.activeBuffs = this.activeBuffs.filter(b => now < b.endTime);
+                // Сбросить эффекты, если бафф истёк
+                let rapidFire = false;
+                let shield = false;
+                let doubleDmg = false;
+                for (let b of this.activeBuffs) {
+                    if (b.type === 'rapidFire') rapidFire = true;
+                    if (b.type === 'shield') shield = true;
+                    if (b.type === 'doubleDamage') doubleDmg = true;
+                }
+                this.shootCooldown = rapidFire ? 100 : this.baseShootCooldown;
+                this.shieldActive = shield;
+                this.damageMultiplier = doubleDmg ? 2.0 : 1.0;
+            }
+
+            update(keys, mouseX, mouseY, mouseDown, bullets, obstacles) {
+                this.updateBuffs();
+                let dx = 0;
+                let dy = 0;
+                if (keys['KeyW'] || keys['ArrowUp']) dy -= 1;
+                if (keys['KeyS'] || keys['ArrowDown']) dy += 1;
+                if (keys['KeyA'] || keys['ArrowLeft']) dx -= 1;
+                if (keys['KeyD'] || keys['ArrowRight']) dx += 1;
+
+                if (dx !== 0 || dy !== 0) {
+                    const norm = normalize(dx, dy);
+                    let newX = this.x + norm.x * this.speed;
+                    let newY = this.y + norm.y * this.speed;
+
+                    // Проверка коллизий со стенами (раздельное разрешение осей)
+                    let blockedX = false;
+                    let blockedY = false;
+                    for (let wall of obstacles) {
+                        if (rectCircleCollision(wall.x, wall.y, wall.w, wall.h, newX, this.y, 12)) blockedX = true;
+                        if (rectCircleCollision(wall.x, wall.y, wall.w, wall.h, this.x, newY, 12)) blockedY = true;
+                    }
+                    if (!blockedX) this.x = newX;
+                    if (!blockedY) this.y = newY;
+
+                    // Ограничение границ холста
+                    this.x = Math.max(12, Math.min(CANVAS_WIDTH - 12, this.x));
+                    this.y = Math.max(12, Math.min(CANVAS_HEIGHT - 12, this.y));
+
+                    if (norm.x !== 0) this.facingRight = norm.x > 0;
+                }
+
+                const now = performance.now();
+                if (mouseDown && now - this.lastShotTime >= this.shootCooldown) {
+                    this.lastShotTime = now;
+                    let baseDmg = Math.floor(Math.random() * (DAMAGE_MAX - DAMAGE_MIN + 1)) + DAMAGE_MIN;
+                    let dmg = Math.round(baseDmg * this.damageMultiplier);
+                    bullets.push(new Bullet(
+                        this.x, this.y, mouseX, mouseY,
+                        BULLET_SPEED, BULLET_RADIUS, BULLET_COLOR,
+                        dmg, BULLET_LIFETIME
+                    ));
+                }
+            }
+
+            takeDamage(amount) {
+                if (this.shieldActive) return; // щит блокирует урон
+                const now = performance.now();
+                if (now - this.lastDamageTime < CONTACT_DAMAGE_COOLDOWN) return;
+                this.lastDamageTime = now;
+                this.hp -= amount;
+                if (this.hp < 0) this.hp = 0;
+            }
+
+            draw(ctx) {
+                drawHuman(ctx, this.x, this.y, PLAYER_SCALE, PLAYER_COLOR, this.facingRight, true);
+                // Полоска здоровья
+                const barWidth = 30;
+                const barHeight = 4;
+                const barX = this.x - barWidth / 2;
+                const barY = this.y - 28;
+                ctx.fillStyle = '#333';
+                ctx.fillRect(barX, barY, barWidth, barHeight);
+                const hpPercent = this.hp / this.maxHp;
+                ctx.fillStyle = hpPercent > 0.5 ? '#00ff00' : hpPercent > 0.25 ? '#ffff00' : '#ff0000';
+                ctx.fillRect(barX, barY, barWidth * hpPercent, barHeight);
+                // Щит визуально
+                if (this.shieldActive) {
+                    ctx.strokeStyle = '#00ffff';
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.arc(this.x, this.y, 18, 0, Math.PI * 2);
+                    ctx.stroke();
+                }
+            }
+        }
+
+        class Enemy {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.hp = ENEMY_HP;
+                this.maxHp = ENEMY_HP;
+                this.speed = ENEMY_SPEED;
+                this.radius = ENEMY_RADIUS;
+                this.alive = true;
+                this.facingRight = true;
+            }
+
+            update(playerX, playerY, obstacles) {
+                const dir = normalize(playerX - this.x, playerY - this.y);
+                let moveX = dir.x * this.speed;
+                let moveY = dir.y * this.speed;
+
+                // Простейшее уклонение от стен: попытка обойти
+                let newX = this.x + moveX;
+                let newY = this.y + moveY;
+                let blockedX = false;
+                let blockedY = false;
+                for (let wall of obstacles) {
+                    if (rectCircleCollision(wall.x, wall.y, wall.w, wall.h, newX, this.y, this.radius)) blockedX = true;
+                    if (rectCircleCollision(wall.x, wall.y, wall.w, wall.h, this.x, newY, this.radius)) blockedY = true;
+                }
+                if (!blockedX) this.x = newX;
+                if (!blockedY) this.y = newY;
+
+                // Ограничение границ
+                this.x = Math.max(this.radius, Math.min(CANVAS_WIDTH - this.radius, this.x));
+                this.y = Math.max(this.radius, Math.min(CANVAS_HEIGHT - this.radius, this.y));
+
+                if (dir.x !== 0) this.facingRight = dir.x > 0;
+            }
+
+            takeDamage(amount) {
+                this.hp -= amount;
+                if (this.hp <= 0) {
+                    this.hp = 0;
+                    this.alive = false;
+                }
+            }
+
+            draw(ctx) {
+                drawHuman(ctx, this.x, this.y, ENEMY_SCALE, ENEMY_COLOR, this.facingRight, true);
+                if (this.hp < this.maxHp) {
+                    const barWidth = 24;
+                    const barHeight = 3;
+                    const barX = this.x - barWidth / 2;
+                    const barY = this.y - 22;
+                    ctx.fillStyle = '#333';
+                    ctx.fillRect(barX, barY, barWidth, barHeight);
+                    const hpPercent = this.hp / this.maxHp;
+                    ctx.fillStyle = hpPercent > 0.5 ? '#00ff00' : hpPercent > 0.25 ? '#ffff00' : '#ff0000';
+                    ctx.fillRect(barX, barY, barWidth * hpPercent, barHeight);
+                }
+            }
+        }
+
+        class Boss extends Enemy {
+            constructor(x, y) {
+                super(x, y);
+                this.hp = BOSS_HP;
+                this.maxHp = BOSS_HP;
+                this.speed = BOSS_SPEED;
+                this.radius = BOSS_RADIUS;
+                this.lastShootTime = 0;
+                this.bossBullets = [];
+            }
+
+            update(playerX, playerY, obstacles) {
+                // Движение с обходом стен
+                const dir = normalize(playerX - this.x, playerY - this.y);
+                let moveX = dir.x * this.speed;
+                let moveY = dir.y * this.speed;
+                let newX = this.x + moveX;
+                let newY = this.y + moveY;
+                let blockedX = false;
+                let blockedY = false;
+                for (let wall of obstacles) {
+                    if (rectCircleCollision(wall.x, wall.y, wall.w, wall.h, newX, this.y, this.radius)) blockedX = true;
+                    if (rectCircleCollision(wall.x, wall.y, wall.w, wall.h, this.x, newY, this.radius)) blockedY = true;
+                }
+                if (!blockedX) this.x = newX;
+                if (!blockedY) this.y = newY;
+                this.x = Math.max(this.radius, Math.min(CANVAS_WIDTH - this.radius, this.x));
+                this.y = Math.max(this.radius, Math.min(CANVAS_HEIGHT - this.radius, this.y));
+                if (dir.x !== 0) this.facingRight = dir.x > 0;
+
+                // Стрельба
+                const now = performance.now();
+                if (now - this.lastShootTime >= BOSS_SHOOT_INTERVAL) {
+                    this.lastShootTime = now;
+                    this.bossBullets.push(new Bullet(
+                        this.x, this.y, playerX, playerY,
+                        BOSS_BULLET_SPEED, BOSS_BULLET_RADIUS, BOSS_BULLET_COLOR,
+                        BOSS_BULLET_DAMAGE, BOSS_BULLET_LIFETIME
+                    ));
+                }
+                for (let bullet of this.bossBullets) {
+                    bullet.update();
+                }
+                this.bossBullets = this.bossBullets.filter(b => b.alive);
+            }
+
+            draw(ctx) {
+                drawBossHuman(ctx, this.x, this.y, BOSS_SCALE, BOSS_COLOR);
+                const barWidth = 60;
+                const barHeight = 7;
+                const barX = this.x - barWidth / 2;
+                const barY = this.y - 55;
+                ctx.fillStyle = '#222';
+                ctx.fillRect(barX - 1, barY - 1, barWidth + 2, barHeight + 2);
+                const hpPercent = this.hp / this.maxHp;
+                ctx.fillStyle = hpPercent > 0.5 ? '#00ff00' : hpPercent > 0.25 ? '#ffff00' : '#ff0000';
+                ctx.fillRect(barX, barY, barWidth * hpPercent, barHeight);
+                ctx.fillStyle = '#ffffff';
+                ctx.font = 'bold 11px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText(`${this.hp}/${this.maxHp}`, this.x, barY - 4);
+                for (let bullet of this.bossBullets) {
+                    bullet.draw(ctx);
+                }
+            }
+        }
+
+        class PowerUp {
+            constructor(x, y, type) {
+                this.x = x;
+                this.y = y;
+                this.type = type;
+                this.radius = POWERUP_RADIUS;
+                this.createdAt = performance.now();
+                this.alive = true;
+            }
+
+            update() {
+                if (performance.now() - this.createdAt > POWERUP_LIFETIME) {
+                    this.alive = false;
+                }
+            }
+
+            draw(ctx) {
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                // Внешний круг
+                ctx.fillStyle = 'rgba(255,255,200,0.2)';
+                ctx.beginPath();
+                ctx.arc(0, 0, this.radius + 4, 0, Math.PI*2);
+                ctx.fill();
+                // Иконка в зависимости от типа
+                ctx.fillStyle = '#ffffff';
+                ctx.strokeStyle = '#000';
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.arc(0, 0, this.radius, 0, Math.PI*2);
+                ctx.fill();
+                ctx.stroke();
+                ctx.fillStyle = '#000';
+                ctx.font = 'bold 12px Arial';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                let symbol = '';
+                switch (this.type) {
+                    case 'heal': symbol = '❤️'; break;
+                    case 'rapidFire': symbol = '⚡'; break;
+                    case 'shield': symbol = '🛡️'; break;
+                    case 'doubleDamage': symbol = '💥'; break;
+                }
+                ctx.fillText(symbol, 0, 0);
+                ctx.restore();
+            }
+        }
+
+        // ==================== КЛАСС ИГРЫ ====================
+        class Game {
+            constructor(canvas) {
+                this.canvas = canvas;
+                this.ctx = canvas.getContext('2d');
+                this.state = 'title'; // title, playing, levelComplete, victory, gameOver
+                this.level = 1;
+                this.score = 0;
+                this.player = new Player(CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2);
+                this.enemies = [];
+                this.boss = null;
+                this.bullets = [];
+                this.obstacles = []; // стены лабиринта
+                this.powerUps = [];
+                this.lastPowerUpSpawn = 0;
+                this.keys = {};
+                this.mouseX = CANVAS_WIDTH / 2;
+                this.mouseY = CANVAS_HEIGHT / 2;
+                this.mouseDown = false;
+                this.levelCompleteTime = 0;
+                this.restartButtonBounds = null;
+
+                this.setupEventListeners();
+                this.gameLoop();
+            }
+
+            setupEventListeners() {
+                document.addEventListener('keydown', (e) => {
+                    this.keys[e.code] = true;
+                    if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code)) {
+                        e.preventDefault();
+                    }
+                    if (e.code === 'KeyR' && (this.state === 'gameOver' || this.state === 'victory')) {
+                        this.restart();
+                    }
+                });
+                document.addEventListener('keyup', (e) => {
+                    this.keys[e.code] = false;
+                });
+                this.canvas.addEventListener('mousemove', (e) => {
+                    const rect = this.canvas.getBoundingClientRect();
+                    this.mouseX = e.clientX - rect.left;
+                    this.mouseY = e.clientY - rect.top;
+                });
+                this.canvas.addEventListener('mousedown', (e) => {
+                    if (e.button === 0) {
+                        this.mouseDown = true;
+                        const rect = this.canvas.getBoundingClientRect();
+                        const mx = e.clientX - rect.left;
+                        const my = e.clientY - rect.top;
+                        if (this.restartButtonBounds && mx >= this.restartButtonBounds.x && mx <= this.restartButtonBounds.x + this.restartButtonBounds.width &&
+                            my >= this.restartButtonBounds.y && my <= this.restartButtonBounds.y + this.restartButtonBounds.height) {
+                            this.restart();
+                            return;
+                        }
+                        if (this.state === 'title') {
+                            this.state = 'playing';
+                            this.generateObstacles();
+                            this.spawnLevel();
+                            return;
+                        }
+                        if (this.state === 'levelComplete') {
+                            if (performance.now() - this.levelCompleteTime >= LEVEL_TRANSITION_DELAY) {
+                                this.nextLevel();
+                            }
+                            return;
+                        }
+                    }
+                });
+                this.canvas.addEventListener('mouseup', (e) => e.button === 0 && (this.mouseDown = false));
+                this.canvas.addEventListener('contextmenu', e => e.preventDefault());
+            }
+
+            generateObstacles() {
+                this.obstacles = [];
+                const attempts = MAX_WALLS + 4;
+                for (let i = 0; i < attempts && this.obstacles.length < MAX_WALLS; i++) {
+                    const w = 40 + Math.random() * 100;
+                    const h = 15 + Math.random() * 30;
+                    const x = 50 + Math.random() * (CANVAS_WIDTH - 100 - w);
+                    const y = 50 + Math.random() * (CANVAS_HEIGHT - 100 - h);
+                    // Не перекрываем центральную область (старт игрока)
+                    if (Math.abs(x + w/2 - CANVAS_WIDTH/2) < 80 && Math.abs(y + h/2 - CANVAS_HEIGHT/2) < 80) continue;
+                    // Проверяем, что не слишком близко к краям и не пересекается с уже существующими стенами (допустим небольшое пересечение)
+                    this.obstacles.push({x, y, w, h});
+                }
+            }
+
+            spawnLevel() {
+                this.enemies = [];
+                this.boss = null;
+                this.bullets = [];
+                this.powerUps = [];
+                this.lastPowerUpSpawn = performance.now();
+                this.player.lastDamageTime = 0;
+                // Восстановление здоровья игрока при новом уровне
+                this.player.hp = this.player.maxHp;
+
+                let enemyCount = (this.level < TOTAL_LEVELS) ? this.level + 2 : 5;
+                for (let i = 0; i < enemyCount; i++) {
+                    let ex, ey, tooClose;
+                    do {
+                        ex = 30 + Math.random() * (CANVAS_WIDTH - 60);
+                        ey = 30 + Math.random() * (CANVAS_HEIGHT - 60);
+                        tooClose = distance(ex, ey, this.player.x, this.player.y) < SPAWN_MIN_DISTANCE ||
+                                   this.obstacles.some(w => rectCircleCollision(w.x, w.y, w.w, w.h, ex, ey, 20));
+                    } while (tooClose);
+                    this.enemies.push(new Enemy(ex, ey));
+                }
+
+                if (this.level === TOTAL_LEVELS) {
+                    let bx, by;
+                    do {
+                        bx = 80 + Math.random() * (CANVAS_WIDTH - 160);
+                        by = 80 + Math.random() * (CANVAS_HEIGHT - 160);
+                    } while (distance(bx, by, this.player.x, this.player.y) < SPAWN_MIN_DISTANCE ||
+                             this.obstacles.some(w => rectCircleCollision(w.x, w.y, w.w, w.h, bx, by, 35)));
+                    this.boss = new Boss(bx, by);
+                }
+            }
+
+            nextLevel() {
+                if (this.level < TOTAL_LEVELS) {
+                    this.level++;
+                    this.state = 'playing';
+                    this.generateObstacles(); // новый лабиринт на каждом уровне
+                    this.spawnLevel();
+                } else {
+                    this.state = 'victory';
+                }
+            }
+
+            restart() {
+                this.state = 'playing';
+                this.level = 1;
+                this.score = 0;
+                this.player = new Player(CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2);
+                this.enemies = [];
+                this.boss = null;
+                this.bullets = [];
+                this.powerUps = [];
+                this.restartButtonBounds = null;
+                this.generateObstacles();
+                this.spawnLevel();
+            }
+
+            checkCollisions() {
+                // Пули игрока против врагов
+                for (let bullet of this.bullets) {
+                    if (!bullet.alive) continue;
+                    for (let enemy of this.enemies) {
+                        if (!enemy.alive) continue;
+                        if (distance(bullet.x, bullet.y, enemy.x, enemy.y) < enemy.radius + bullet.radius) {
+                            enemy.takeDamage(bullet.damage);
+                            bullet.alive = false;
+                            if (!enemy.alive) this.score += POINTS_PER_KILL;
+                            break;
+                        }
+                    }
+                    if (bullet.alive && this.boss && this.boss.alive) {
+                        if (distance(bullet.x, bullet.y, this.boss.x, this.boss.y) < this.boss.radius + bullet.radius) {
+                            this.boss.takeDamage(bullet.damage);
+                            bullet.alive = false;
+                            if (!this.boss.alive) this.score += POINTS_PER_KILL * 10;
+                        }
+                    }
+                }
+
+                // Снаряды босса против игрока
+                if (this.boss && this.boss.alive) {
+                    for (let bullet of this.boss.bossBullets) {
+                        if (!bullet.alive) continue;
+                        if (distance(bullet.x, bullet.y, this.player.x, this.player.y) < 15 + bullet.radius) {
+                            this.player.takeDamage(bullet.damage);
+                            bullet.alive = false;
+                        }
+                    }
+                }
+
+                // Контактный урон
+                for (let enemy of this.enemies) {
+                    if (!enemy.alive) continue;
+                    if (distance(this.player.x, this.player.y, enemy.x, enemy.y) < 20) {
+                        this.player.takeDamage(CONTACT_DAMAGE);
+                    }
+                }
+                if (this.boss && this.boss.alive) {
+                    if (distance(this.player.x, this.player.y, this.boss.x, this.boss.y) < 35) {
+                        this.player.takeDamage(BOSS_CONTACT_DAMAGE);
+                    }
+                }
+
+                // Подбор способностей
+                for (let pu of this.powerUps) {
+                    if (!pu.alive) continue;
+                    if (distance(this.player.x, this.player.y, pu.x, pu.y) < 20) {
+                        this.player.applyPowerUp(pu.type);
+                        pu.alive = false;
+                    }
+                }
+
+                this.bullets = this.bullets.filter(b => b.alive);
+                this.powerUps = this.powerUps.filter(p => p.alive);
+            }
+
+            spawnPowerUp() {
+                if (this.powerUps.length >= MAX_POWERUPS) return;
+                const type = POWERUP_TYPES[Math.floor(Math.random() * POWERUP_TYPES.length)];
+                let px, py;
+                for (let attempt = 0; attempt < 20; attempt++) {
+                    px = 40 + Math.random() * (CANVAS_WIDTH - 80);
+                    py = 40 + Math.random() * (CANVAS_HEIGHT - 80);
+                    if (!this.obstacles.some(w => rectCircleCollision(w.x, w.y, w.w, w.h, px, py, 15))) break;
+                }
+                this.powerUps.push(new PowerUp(px, py, type));
+            }
+
+            update() {
+                if (this.state !== 'playing' && this.state !== 'levelComplete') return;
+                if (this.state === 'levelComplete') {
+                    if (performance.now() - this.levelCompleteTime >= LEVEL_TRANSITION_DELAY) {
+                        this.nextLevel();
+                    }
+                    return;
+                }
+
+                // Спавн способностей по таймеру
+                if (performance.now() - this.lastPowerUpSpawn > POWERUP_SPAWN_COOLDOWN) {
+                    this.lastPowerUpSpawn = performance.now();
+                    this.spawnPowerUp();
+                }
+
+                this.player.update(this.keys, this.mouseX, this.mouseY, this.mouseDown, this.bullets, this.obstacles);
+                for (let enemy of this.enemies) {
+                    if (enemy.alive) enemy.update(this.player.x, this.player.y, this.obstacles);
+                }
+                if (this.boss && this.boss.alive) {
+                    this.boss.update(this.player.x, this.player.y, this.obstacles);
+                }
+                for (let bullet of this.bullets) bullet.update();
+                this.bullets = this.bullets.filter(b => b.alive);
+                for (let pu of this.powerUps) pu.update();
+                this.powerUps = this.powerUps.filter(p => p.alive);
+
+                this.checkCollisions();
+
+                const allEnemiesDead = this.enemies.every(e => !e.alive);
+                const bossDead = !this.boss || !this.boss.alive;
+                if (allEnemiesDead && (this.level < TOTAL_LEVELS || bossDead)) {
+                    if (this.state === 'playing') {
+                        this.state = 'levelComplete';
+                        this.levelCompleteTime = performance.now();
+                    }
+                }
+
+                if (this.player.hp <= 0) {
+                    this.state = 'gameOver';
+                }
+            }
+
+            draw() {
+                const ctx = this.ctx;
+                ctx.fillStyle = '#222';
+                ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+                // Сетка фона
+                ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+                ctx.lineWidth = 1;
+                for (let x = 0; x < CANVAS_WIDTH; x += 40) {
+                    ctx.beginPath();
+                    ctx.moveTo(x, 0);
+                    ctx.lineTo(x, CANVAS_HEIGHT);
+                    ctx.stroke();
+                }
+                for (let y = 0; y < CANVAS_HEIGHT; y += 40) {
+                    ctx.beginPath();
+                    ctx.moveTo(0, y);
+                    ctx.lineTo(CANVAS_WIDTH, y);
+                    ctx.stroke();
+                }
+
+                if (this.state === 'title') {
+                    this.drawTitle(ctx);
+                    return;
+                }
+
+                // Препятствия (лабиринт)
+                ctx.fillStyle = WALL_COLOR;
+                ctx.strokeStyle = WALL_BORDER;
+                ctx.lineWidth = 2;
+                for (let wall of this.obstacles) {
+                    ctx.fillRect(wall.x, wall.y, wall.w, wall.h);
+                    ctx.strokeRect(wall.x, wall.y, wall.w, wall.h);
+                }
+
+                // Способности
+                for (let pu of this.powerUps) {
+                    pu.draw(ctx);
+                }
+
+                // Враги
+                for (let enemy of this.enemies) {
+                    if (enemy.alive) enemy.draw(ctx);
+                }
+
+                // Босс
+                if (this.boss && this.boss.alive) this.boss.draw(ctx);
+
+                // Пули игрока
+                for (let bullet of this.bullets) bullet.draw(ctx);
+
+                // Игрок
+                if (this.player.hp > 0) this.player.draw(ctx);
+
+                // HUD
+                this.drawHUD(ctx);
+
+                // Сообщения уровней
+                if (this.state === 'levelComplete') {
+                    ctx.fillStyle = 'rgba(0,0,0,0.7)';
+                    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+                    ctx.fillStyle = '#ffffff';
+                    ctx.font = 'bold 36px Arial';
+                    ctx.textAlign = 'center';
+                    ctx.shadowColor = '#000';
+                    ctx.shadowBlur = 10;
+                    ctx.fillText(this.level === TOTAL_LEVELS ? 'ПОБЕДА!' : `Уровень ${this.level} пройден!`, CANVAS_WIDTH/2, CANVAS_HEIGHT/2);
+                    ctx.shadowBlur = 0;
+                }
+
+                if (this.state === 'gameOver') {
+                    ctx.fillStyle = 'rgba(0,0,0,0.8)';
+                    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+                    ctx.fillStyle = '#ff3333';
+                    ctx.font = 'bold 48px Arial';
+                    ctx.textAlign = 'center';
+                    ctx.shadowColor = '#000';
+                    ctx.shadowBlur = 15;
+                    ctx.fillText('ИГРА ОКОНЧЕНА', CANVAS_WIDTH/2, CANVAS_HEIGHT/2 - 40);
+                    ctx.shadowBlur = 0;
+                    ctx.fillStyle = '#ffffff';
+                    ctx.font = '20px Arial';
+                    ctx.fillText(`Очки: ${this.score} | Уровень: ${this.level}`, CANVAS_WIDTH/2, CANVAS_HEIGHT/2 + 10);
+                    this.drawRestartButton(ctx, CANVAS_WIDTH/2, CANVAS_HEIGHT/2 + 60);
+                }
+
+                if (this.state === 'victory') {
+                    ctx.fillStyle = 'rgba(0,0,0,0.8)';
+                    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+                    ctx.fillStyle = '#ffdd00';
+                    ctx.font = 'bold 48px Arial';
+                    ctx.textAlign = 'center';
+                    ctx.shadowColor = '#000';
+                    ctx.shadowBlur = 15;
+                    ctx.fillText('ПОБЕДА!', CANVAS_WIDTH/2, CANVAS_HEIGHT/2 - 40);
+                    ctx.shadowBlur = 0;
+                    ctx.fillStyle = '#ffffff';
+                    ctx.font = '20px Arial';
+                    ctx.fillText(`Финальные очки: ${this.score}`, CANVAS_WIDTH/2, CANVAS_HEIGHT/2 + 10);
+                    this.drawRestartButton(ctx, CANVAS_WIDTH/2, CANVAS_HEIGHT/2 + 60);
+                }
+            }
+
+            drawTitle(ctx) {
+                ctx.fillStyle = 'rgba(0,0,0,0.6)';
+                ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+                ctx.fillStyle = '#ffffff';
+                ctx.font = 'bold 42px Arial';
+                ctx.textAlign = 'center';
+                ctx.shadowColor = '#000';
+                ctx.shadowBlur = 10;
+                ctx.fillText('СТРЕЛЯЛКА С ЛЮДЬМИ', CANVAS_WIDTH/2, CANVAS_HEIGHT/2 - 50);
+                ctx.fillText('И БОССОМ', CANVAS_WIDTH/2, CANVAS_HEIGHT/2);
+                ctx.shadowBlur = 0;
+                ctx.font = '18px Arial';
+                ctx.fillStyle = '#cccccc';
+                ctx.fillText('WASD / Стрелки — движение', CANVAS_WIDTH/2, CANVAS_HEIGHT/2 + 50);
+                ctx.fillText('ЛКМ — стрельба', CANVAS_WIDTH/2, CANVAS_HEIGHT/2 + 75);
+                ctx.fillText('Собирайте бонусы на поле боя', CANVAS_WIDTH/2, CANVAS_HEIGHT/2 + 100);
+                ctx.fillText('R — перезапуск после конца', CANVAS_WIDTH/2, CANVAS_HEIGHT/2 + 125);
+                ctx.fillStyle = '#ffff00';
+                ctx.font = 'bold 22px Arial';
+                ctx.fillText('Кликните, чтобы начать', CANVAS_WIDTH/2, CANVAS_HEIGHT/2 + 170);
+            }
+
+            drawHUD(ctx) {
+                ctx.fillStyle = '#ffffff';
+                ctx.font = 'bold 16px Arial';
+                ctx.textAlign = 'left';
+                ctx.shadowColor = '#000';
+                ctx.shadowBlur = 4;
+                ctx.fillText(`Уровень: ${this.level}`, 15, 25);
+                ctx.fillText(`Очки: ${this.score}`, 15, 48);
+                ctx.shadowBlur = 0;
+
+                // HP игрока
+                const hudBarX = 15, hudBarY = 58, hudBarWidth = 180, hudBarHeight = 16;
+                ctx.fillStyle = '#333';
+                ctx.fillRect(hudBarX, hudBarY, hudBarWidth, hudBarHeight);
+                const hpPercent = this.player.hp / this.player.maxHp;
+                ctx.fillStyle = hpPercent > 0.5 ? '#00ff00' : hpPercent > 0.25 ? '#ffff00' : '#ff0000';
+                ctx.fillRect(hudBarX, hudBarY, hudBarWidth * hpPercent, hudBarHeight);
+                ctx.strokeStyle = '#666';
+                ctx.lineWidth = 1;
+                ctx.strokeRect(hudBarX, hudBarY, hudBarWidth, hudBarHeight);
+                ctx.fillStyle = '#ffffff';
+                ctx.font = 'bold 12px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText(`HP: ${this.player.hp}/${this.player.maxHp}`, hudBarX + hudBarWidth/2, hudBarY + 12);
+
+                // Активные баффы
+                let buffY = 85;
+                ctx.textAlign = 'left';
+                ctx.font = 'bold 13px Arial';
+                for (let buff of this.player.activeBuffs) {
+                    let text = '';
+                    let color = '#ffffff';
+                    switch (buff.type) {
+                        case 'rapidFire': text = '⚡ Скорострельность'; color = '#ffff00'; break;
+                        case 'shield': text = '🛡️ Щит'; color = '#00ffff'; break;
+                        case 'doubleDamage': text = '💥 Двойной урон'; color = '#ff8800'; break;
+                    }
+                    const remaining = Math.max(0, (buff.endTime - performance.now()) / 1000).toFixed(1);
+                    ctx.fillStyle = color;
+                    ctx.fillText(`${text} ${remaining}s`, 15, buffY);
+                    buffY += 18;
+                }
+            }
+
+            drawRestartButton(ctx, cx, cy) {
+                const btnWidth = 200, btnHeight = 45;
+                const btnX = cx - btnWidth/2, btnY = cy - btnHeight/2;
+                this.restartButtonBounds = {x: btnX, y: btnY, width: btnWidth, height: btnHeight};
+                ctx.fillStyle = '#444';
+                ctx.strokeStyle = '#888';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.roundRect(btnX, btnY, btnWidth, btnHeight, 8);
+                ctx.fill();
+                ctx.stroke();
+                ctx.fillStyle = '#ffffff';
+                ctx.font = 'bold 18px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText('Начать заново (R)', cx, cy + 6);
+            }
+
+            gameLoop() {
+                this.update();
+                this.draw();
+                requestAnimationFrame(() => this.gameLoop());
+            }
+        }
+
+        // Polyfill roundRect
+        if (!CanvasRenderingContext2D.prototype.roundRect) {
+            CanvasRenderingContext2D.prototype.roundRect = function(x, y, w, h, r) {
+                if (typeof r === 'number') r = {tl: r, tr: r, br: r, bl: r};
+                this.beginPath();
+                this.moveTo(x + r.tl, y);
+                this.lineTo(x + w - r.tr, y);
+                this.quadraticCurveTo(x + w, y, x + w, y + r.tr);
+                this.lineTo(x + w, y + h - r.br);
+                this.quadraticCurveTo(x + w, y + h, x + w - r.br, y + h);
+                this.lineTo(x + r.bl, y + h);
+                this.quadraticCurveTo(x, y + h, x, y + h - r.bl);
+                this.lineTo(x, y + r.tl);
+                this.quadraticCurveTo(x, y, x + r.tl, y);
+                this.closePath();
+                return this;
+            };
+        }
+
+        const canvas = document.getElementById('gameCanvas');
+        new Game(canvas);
+    </script>
+</body>
+</html>
